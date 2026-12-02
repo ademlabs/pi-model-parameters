@@ -1,0 +1,671 @@
+/**
+ * The /mp overlay: a parameter list with ↑/↓ selection, ←/→ stepping,
+ * Enter to edit the value in place, p for presets, Esc to save & close.
+ *
+ * Rendered as a rounded-light modal frame (border + title pill + bottom
+ * divider), obeying the active theme's colors.
+ */
+import {
+  Key,
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+  type TUI,
+} from "@earendil-works/pi-tui";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import {
+  CURATED_PARAMS,
+  EXTRA_PARAMS,
+  displayName,
+  formatValue,
+  getProfile,
+  parseValue,
+  stepValue,
+  type ModelParams,
+  type ParamValue,
+} from "./profiles.ts";
+
+const ADD_ROW = "+ Add param";
+const CUSTOM_ROW = "[custom]";
+
+export interface ParamEditorOptions {
+  theme: Theme;
+  /** Terminal access for responsive modal height (optional). */
+  tui?: TUI;
+  modelLabel: string;
+  /** Param names to show; the editor appends to it when the user adds params. */
+  rows: string[];
+  /** Working copy — mutated in place by every key. */
+  params: ModelParams;
+  /** Presets for this model — mutated in place (apply/save/delete). */
+  presets: Record<string, ModelParams>;
+  /** Caps max_tokens stepping when known. */
+  modelMaxTokens?: number;
+  /** Called on Esc (save & close) with the final draft and presets. */
+  onSave: (params: ModelParams, presets: Record<string, ModelParams>) => void;
+  /** Called on close. `saved` is false for q (quit without saving). */
+  onClose: (saved: boolean) => void;
+}
+
+type Mode = "list" | "edit" | "add" | "presets" | "preset-name" | "custom-name" | "custom-value" | "confirm";
+
+interface InlineEdit {
+  buffer: string;
+  cursor: number;
+}
+
+interface KeyHint {
+  key: string;
+  label: string;
+}
+
+const FRAME_CHROME = 4; // top/bottom border + 2× paddingY
+const PREFERRED_INNER_ROWS = 20;
+const MIN_INNER_ROWS = 14;
+
+export class ParamEditor {
+  readonly capturesViewportInput = true;
+
+  private readonly theme: Theme;
+  private readonly tui?: TUI;
+  private readonly modelLabel: string;
+  private readonly rows: string[];
+  private readonly params: ModelParams;
+  private readonly presets: Record<string, ModelParams>;
+  private readonly modelMaxTokens?: number;
+  private readonly onSave: (params: ModelParams, presets: Record<string, ModelParams>) => void;
+  private readonly onClose: (saved: boolean) => void;
+
+  private mode: Mode = "list";
+  private selected = 0;
+  private addSel = 0;
+  private presetSel = 0;
+  private editTarget: string | null = null;
+  /** Name being collected for the [custom] param flow. */
+  private customName: string | null = null;
+  /** Preset targeted by the confirm modal (null when not confirming). */
+  private confirmTarget: string | null = null;
+  /** Active inline-edit buffer (edit / preset-name / custom-name / custom-value). */
+  private edit: InlineEdit | null = null;
+
+  private cachedLines: readonly string[] | undefined;
+  private cachedWidth = 0;
+
+  constructor(opts: ParamEditorOptions) {
+    this.theme = opts.theme;
+    this.tui = opts.tui;
+    this.modelLabel = opts.modelLabel;
+    this.rows = opts.rows;
+    this.params = opts.params;
+    this.presets = opts.presets;
+    this.modelMaxTokens = opts.modelMaxTokens;
+    this.onSave = opts.onSave;
+    this.onClose = opts.onClose;
+  }
+
+  invalidate(): void {
+    this.cachedLines = undefined;
+  }
+
+  render(width: number): readonly string[] {
+    if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
+    const inner = this.innerRows();
+    const contentWidth = Math.max(1, width - 2 - 4);
+    const footer = this.footerLines(contentWidth);
+    const content = this.buildContent(contentWidth);
+    const room = inner - footer.length;
+    let body: string[];
+    if (content.length > room) {
+      const hidden = content.length - room + 1;
+      body = [...content.slice(0, Math.max(0, room - 1)), this.theme.fg("dim", `↓ ${hidden} more`)];
+    } else {
+      body = [...content, ...Array<string>(room - content.length).fill("")];
+    }
+    body.push(...footer);
+    this.cachedLines = frame(body, width, this.theme, this.titlePill());
+    this.cachedWidth = width;
+    return this.cachedLines;
+  }
+
+  handleInput(data: string): void {
+    if (
+      this.mode === "edit" ||
+      this.mode === "preset-name" ||
+      this.mode === "custom-name" ||
+      this.mode === "custom-value"
+    ) {
+      this.handleInlineEdit(data);
+      this.invalidate();
+      return;
+    }
+
+    if (this.mode === "add") {
+      const items = this.addMenuItems();
+      if (items.length === 0) {
+        this.mode = "list";
+        this.invalidate();
+        return;
+      }
+      if (matchesKey(data, Key.up)) this.addSel = (this.addSel + items.length - 1) % items.length;
+      else if (matchesKey(data, Key.down)) this.addSel = (this.addSel + 1) % items.length;
+      else if (matchesKey(data, Key.enter)) {
+        const item = items[this.addSel];
+        if (item === CUSTOM_ROW) {
+          this.edit = { buffer: "", cursor: 0 };
+          this.mode = "custom-name";
+        } else {
+          this.addParam(item);
+        }
+      } else if (matchesKey(data, Key.escape)) this.mode = "list";
+      this.invalidate();
+      return;
+    }
+
+    if (this.mode === "confirm") {
+      if (data === "y") {
+        const name = this.confirmTarget;
+        if (name) this.presets[name] = { ...this.params };
+        this.mode = "presets";
+      } else if (data === "n" || matchesKey(data, Key.escape)) {
+        this.mode = "presets";
+      }
+      this.confirmTarget = null;
+      this.invalidate();
+      return;
+    }
+
+    if (this.mode === "presets") {
+      const names = Object.keys(this.presets);
+      if (names.length > 0) {
+        if (matchesKey(data, Key.up)) this.presetSel = (this.presetSel + names.length - 1) % names.length;
+        else if (matchesKey(data, Key.down)) this.presetSel = (this.presetSel + 1) % names.length;
+        else if (matchesKey(data, Key.enter)) {
+          const name = names[this.presetSel];
+          if (name) this.applyPreset(name);
+          this.mode = "list";
+        } else if (data === "d") {
+          const name = names[this.presetSel];
+          if (name) {
+            delete this.presets[name];
+            this.presetSel = 0;
+          }
+        } else if (data === "u") {
+          const name = names[this.presetSel];
+          if (name) {
+            this.confirmTarget = name;
+            this.mode = "confirm";
+          }
+        }
+      }
+      if (data === "s") {
+        this.edit = { buffer: "", cursor: 0 };
+        this.mode = "preset-name";
+      } else if (matchesKey(data, Key.escape)) {
+        this.mode = "list";
+      }
+      this.invalidate();
+      return;
+    }
+
+    // list mode
+    const count = this.rows.length + 1; // + the add row
+    if (matchesKey(data, Key.up)) {
+      this.selected = (this.selected + count - 1) % count;
+    } else if (matchesKey(data, Key.down)) {
+      this.selected = (this.selected + 1) % count;
+    } else if (matchesKey(data, Key.enter)) {
+      if (this.selected >= this.rows.length) {
+        this.addSel = 0;
+        this.mode = "add";
+      } else {
+        const name = this.rows[this.selected];
+        const cur = this.params[name];
+        const text = cur === undefined ? "" : String(cur);
+        this.editTarget = name;
+        this.edit = { buffer: text, cursor: text.length };
+        this.mode = "edit";
+      }
+    } else if (matchesKey(data, Key.left)) {
+      this.stepSelected(-1);
+    } else if (matchesKey(data, Key.right)) {
+      this.stepSelected(1);
+    } else if (data === "x" || matchesKey(data, Key.backspace)) {
+      if (this.selected < this.rows.length) delete this.params[this.rows[this.selected]];
+    } else if (matchesKey(data, Key.delete)) {
+      this.removeSelected();
+    } else if (data === "p") {
+      this.presetSel = 0;
+      this.mode = "presets";
+    } else if (data === "q") {
+      this.onClose(false); // quit without saving
+      return;
+    }
+    if (matchesKey(data, Key.escape)) {
+      this.onSave(this.params, this.presets);
+      this.onClose(true);
+      return;
+    }
+    this.invalidate();
+  }
+
+  // ------------------------------------------------------------------
+  // inline editing (edit / preset-name / custom-name / custom-value)
+  // ------------------------------------------------------------------
+
+  private handleInlineEdit(data: string): void {
+    const ed = this.edit;
+    if (!ed) return;
+    if (matchesKey(data, "enter")) {
+      this.commitInlineEdit();
+      return;
+    }
+    if (matchesKey(data, "escape")) {
+      this.cancelInlineEdit();
+      return;
+    }
+    if (matchesKey(data, "left") || matchesKey(data, "ctrl+b")) moveCursorByChars(ed, -1);
+    else if (matchesKey(data, "right") || matchesKey(data, "ctrl+f")) moveCursorByChars(ed, 1);
+    else if (matchesKey(data, "home") || matchesKey(data, "ctrl+a")) ed.cursor = 0;
+    else if (matchesKey(data, "end") || matchesKey(data, "ctrl+e")) ed.cursor = ed.buffer.length;
+    else if (matchesKey(data, "backspace")) {
+      const before = ed.cursor;
+      moveCursorByChars(ed, -1);
+      deleteInlineRange(ed, ed.cursor, before);
+    } else if (matchesKey(data, "delete") || matchesKey(data, "ctrl+d")) {
+      const start = ed.cursor;
+      moveCursorByChars(ed, 1);
+      deleteInlineRange(ed, start, ed.cursor);
+    } else if (matchesKey(data, "ctrl+u")) {
+      ed.buffer = "";
+      ed.cursor = 0;
+    } else if (isPlainInput(data)) {
+      insertInlineText(ed, data);
+    }
+  }
+
+  private commitInlineEdit(): void {
+    const ed = this.edit;
+    const t = (ed?.buffer ?? "").trim();
+    if (this.mode === "edit" && this.editTarget) {
+      if (t === "") delete this.params[this.editTarget];
+      else this.params[this.editTarget] = parseValue(t);
+      this.editTarget = null;
+      this.mode = "list";
+      this.edit = null;
+      return;
+    }
+    if (this.mode === "preset-name") {
+      if (t) this.presets[t] = { ...this.params };
+      this.mode = "presets";
+      this.edit = null;
+      return;
+    }
+    if (this.mode === "custom-name") {
+      if (t) {
+        this.customName = t;
+        this.edit = { buffer: "", cursor: 0 };
+        this.mode = "custom-value";
+      }
+      return; // empty name: stay in custom-name
+    }
+    if (this.mode === "custom-value") {
+      const name = this.customName;
+      this.customName = null;
+      if (name && t !== "") this.addCustomParam(name, parseValue(t));
+      this.mode = "list";
+    }
+    this.edit = null;
+  }
+
+  private cancelInlineEdit(): void {
+    if (this.mode === "edit") {
+      this.editTarget = null;
+      this.mode = "list";
+    } else if (this.mode === "preset-name") {
+      this.mode = "presets";
+    } else if (this.mode === "custom-name") {
+      this.mode = "add";
+    } else if (this.mode === "custom-value") {
+      this.customName = null;
+      this.mode = "add";
+    }
+    this.edit = null;
+  }
+
+  // ------------------------------------------------------------------
+  // state changes
+  // ------------------------------------------------------------------
+
+  private stepSelected(delta: 1 | -1): void {
+    const name = this.rows[this.selected];
+    const profile = getProfile(name);
+    if (!profile) return; // custom/unknown param: no step profile
+    const cur = this.params[name];
+    if (cur !== undefined && typeof cur !== "number") return; // non-numeric value
+    const maxOverride = name === "max_tokens" ? this.modelMaxTokens : undefined;
+    this.params[name] = stepValue(cur, delta, profile, maxOverride);
+  }
+
+  /** Del: clear the value and, for non-default params, remove the row. */
+  private removeSelected(): void {
+    if (this.selected >= this.rows.length) return; // add row
+    const name = this.rows[this.selected];
+    delete this.params[name];
+    if (CURATED_PARAMS.some((p) => p.name === name)) return; // defaults stay
+    this.rows.splice(this.selected, 1);
+    if (this.selected >= this.rows.length) this.selected = this.rows.length;
+  }
+
+  private addableExtras(): typeof EXTRA_PARAMS {
+    return EXTRA_PARAMS.filter((p) => !this.rows.includes(p.name));
+  }
+
+  /** Entries in the add menu: known extras plus the [custom] option. */
+  private addMenuItems(): string[] {
+    return [...this.addableExtras().map((p) => p.name), CUSTOM_ROW];
+  }
+
+  private addParam(name: string): void {
+    if (!this.rows.includes(name)) this.rows.push(name);
+    this.selected = this.rows.length - 1;
+    this.mode = "list";
+  }
+
+  private addCustomParam(name: string, value: ParamValue): void {
+    if (!this.rows.includes(name)) this.rows.push(name);
+    this.params[name] = value;
+    this.selected = this.rows.length - 1;
+    this.mode = "list";
+  }
+
+  private applyPreset(name: string): void {
+    const preset = this.presets[name];
+    for (const key of Object.keys(this.params)) delete this.params[key];
+    Object.assign(this.params, preset);
+    for (const key of Object.keys(preset)) if (!this.rows.includes(key)) this.rows.push(key);
+    this.selected = 0;
+  }
+
+  private matchedPreset(): string | undefined {
+    const norm = (p: ModelParams) =>
+      JSON.stringify(Object.entries(p).sort(([a], [b]) => a.localeCompare(b)));
+    const current = norm(this.params);
+    for (const [name, preset] of Object.entries(this.presets)) {
+      if (norm(preset) === current) return name;
+    }
+    return undefined;
+  }
+
+  // ------------------------------------------------------------------
+  // rendering
+  // ------------------------------------------------------------------
+
+  private innerRows(): number {
+    const rows = this.tui?.terminal.rows ?? 24;
+    const available = Math.max(MIN_INNER_ROWS + FRAME_CHROME, Math.floor(rows * 0.85));
+    return Math.max(MIN_INNER_ROWS, Math.min(PREFERRED_INNER_ROWS, available - FRAME_CHROME));
+  }
+
+  private titlePill(): string {
+    if (this.mode === "add") return "Add param";
+    if (this.mode === "confirm") return "Confirm overwrite";
+    if (this.mode === "presets") return "Presets";
+    if (this.mode === "preset-name") return "Save preset";
+    if (this.mode === "custom-name") return "Custom param";
+    if (this.mode === "custom-value") return "Custom param";
+    const preset = this.matchedPreset();
+    return preset ? `Model: ${this.modelLabel} · preset: ${preset}` : `Model: ${this.modelLabel}`;
+  }
+
+  private hints(): KeyHint[] {
+    switch (this.mode) {
+      case "edit":
+        return [
+          { key: "enter", label: "save" },
+          { key: "esc", label: "cancel" },
+          { key: "←/→", label: "move" },
+        ];
+      case "add":
+        return [
+          { key: "↑↓", label: "select" },
+          { key: "enter", label: "add" },
+          { key: "esc", label: "back" },
+        ];
+      case "presets":
+        return [
+          { key: "↑↓", label: "select" },
+          { key: "enter", label: "apply" },
+          { key: "u", label: "overwrite" },
+          { key: "s", label: "save" },
+          { key: "d", label: "delete" },
+          { key: "esc", label: "back" },
+        ];
+      case "confirm":
+        return [
+          { key: "y", label: "accept" },
+          { key: "n", label: "cancel" },
+        ];
+      case "preset-name":
+        return [
+          { key: "enter", label: "save" },
+          { key: "esc", label: "back" },
+        ];
+      case "custom-name":
+        return [
+          { key: "enter", label: "continue" },
+          { key: "esc", label: "back" },
+        ];
+      case "custom-value":
+        return [
+          { key: "enter", label: "add" },
+          { key: "esc", label: "back" },
+        ];
+      default:
+        return [
+          { key: "↑↓", label: "select" },
+          { key: "←/→", label: "adjust" },
+          { key: "enter", label: "edit" },
+          { key: "p", label: "presets" },
+          { key: "x", label: "clear" },
+          { key: "del", label: "remove" },
+          { key: "q", label: "quit" },
+          { key: "esc", label: "save & close" },
+        ];
+    }
+  }
+
+  private footerLines(width: number): string[] {
+    const line = formatHintLine(this.hints(), this.theme);
+    return [divider(width, this.theme), ...wrapTextWithAnsi(line, width)];
+  }
+
+  private renderInlineEdit(): string {
+    const ed = this.edit;
+    if (!ed) return "";
+    clampInlineCursor(ed);
+    const text = `${ed.buffer.slice(0, ed.cursor)}█${ed.buffer.slice(ed.cursor)}`;
+    return this.theme.fg("accent", text);
+  }
+
+  private buildContent(width: number): string[] {
+    const labelW = Math.min(42, Math.max(10, Math.floor(width * 0.45)));
+
+    if (this.mode === "custom-name" || this.mode === "custom-value") {
+      const lines: string[] = [];
+      if (this.mode === "custom-name") {
+        lines.push(this.theme.fg("muted", "name"));
+      } else {
+        lines.push(this.theme.fg("muted", `value for ${displayName(this.customName ?? "?")}`));
+      }
+      lines.push("  " + this.renderInlineEdit());
+      return lines;
+    }
+
+    if (this.mode === "add") {
+      const lines: string[] = [];
+      const items = this.addMenuItems();
+      if (items.length === 0) {
+        lines.push(this.theme.fg("muted", "  (no more params to add)"));
+      } else {
+        items.forEach((name, i) => {
+          const sel = i === this.addSel;
+          lines.push(sel ? this.theme.fg("accent", `› ${displayName(name)}`) : `  ${displayName(name)}`);
+        });
+      }
+      return lines;
+    }
+
+    if (this.mode === "confirm") {
+      return [
+        this.theme.fg("accent", `Overwrite preset "${this.confirmTarget ?? "?"}" with current values?`),
+      ];
+    }
+
+    if (this.mode === "presets" || this.mode === "preset-name") {
+      const lines: string[] = [];
+      if (this.mode === "preset-name") {
+        lines.push(this.theme.fg("muted", "preset name"));
+        lines.push("  " + this.renderInlineEdit());
+        return lines;
+      }
+      const names = Object.keys(this.presets);
+      if (names.length === 0) {
+        lines.push(this.theme.fg("muted", "  (no presets — press s to save the current values)"));
+      } else {
+        names.forEach((name, i) => {
+          const sel = i === this.presetSel;
+          const summary = Object.entries(this.presets[name])
+            .map(([k, v]) => `${k}=${v}`)
+            .join(" ");
+          lines.push(this.row(labelW, name, summary, sel));
+        });
+      }
+      return lines;
+    }
+
+    // list / edit
+    const lines: string[] = [];
+    this.rows.forEach((name, i) => {
+      const sel = i === this.selected;
+      const editing = this.mode === "edit" && this.editTarget === name;
+      const value = editing ? this.renderInlineEdit() : formatValue(this.params[name]);
+      lines.push(this.row(labelW, displayName(name), value, sel));
+    });
+    lines.push(this.row(labelW, ADD_ROW, "", this.selected === this.rows.length));
+    return lines;
+  }
+
+  private row(labelW: number, label: string, value: string, sel: boolean): string {
+    const left = (sel ? "› " : "  ") + label;
+    const text = left.padEnd(labelW + 2) + value;
+    return sel ? this.theme.fg("accent", text) : text;
+  }
+}
+
+// ------------------------------------------------------------------
+// inline-edit helpers (code-point aware, single-line)
+// ------------------------------------------------------------------
+
+function clampInlineCursor(ed: InlineEdit): void {
+  ed.cursor = Math.max(0, Math.min(ed.cursor, ed.buffer.length));
+}
+
+interface InlineChar {
+  ch: string;
+  start: number;
+  end: number;
+}
+
+function inlineChars(text: string): InlineChar[] {
+  const out: InlineChar[] = [];
+  let offset = 0;
+  for (const ch of text) {
+    out.push({ ch, start: offset, end: offset + ch.length });
+    offset += ch.length;
+  }
+  return out;
+}
+
+function codeUnitToCharIndex(chars: InlineChar[], cursor: number): number {
+  let index = 0;
+  while (index < chars.length && (chars[index]?.end ?? Infinity) <= cursor) index += 1;
+  return index;
+}
+
+function charIndexToCodeUnit(chars: InlineChar[], index: number, textLength: number): number {
+  if (index <= 0) return 0;
+  if (index >= chars.length) return textLength;
+  return chars[index]?.start ?? textLength;
+}
+
+function moveCursorByChars(ed: InlineEdit, delta: number): void {
+  const chars = inlineChars(ed.buffer);
+  const index = codeUnitToCharIndex(chars, ed.cursor);
+  ed.cursor = charIndexToCodeUnit(chars, index + delta, ed.buffer.length);
+}
+
+function insertInlineText(ed: InlineEdit, text: string): void {
+  clampInlineCursor(ed);
+  ed.buffer = `${ed.buffer.slice(0, ed.cursor)}${text}${ed.buffer.slice(ed.cursor)}`;
+  ed.cursor += text.length;
+}
+
+function deleteInlineRange(ed: InlineEdit, start: number, end: number): void {
+  const s = Math.max(0, Math.min(start, ed.buffer.length));
+  const e = Math.max(s, Math.min(end, ed.buffer.length));
+  ed.buffer = `${ed.buffer.slice(0, s)}${ed.buffer.slice(e)}`;
+  ed.cursor = s;
+}
+
+function isPlainInput(data: string): boolean {
+  return data.length === 1 && data >= " " && data !== "\x7f";
+}
+
+// ------------------------------------------------------------------
+// frame helpers (rounded-light border, title pill, divider, hints)
+// ------------------------------------------------------------------
+
+function pad(text: string, width: number): string {
+  const truncated = truncateToWidth(text, width, "");
+  return `${truncated}${" ".repeat(Math.max(0, width - visibleWidth(truncated)))}`;
+}
+
+function divider(width: number, theme: Theme): string {
+  return theme.fg("dim", "─".repeat(Math.max(1, width)));
+}
+
+function formatHintLine(hints: KeyHint[], theme: Theme): string {
+  return hints
+    .map((h) => `${theme.fg("accent", h.key)} ${theme.fg("dim", h.label)}`)
+    .join(theme.fg("dim", " · "));
+}
+
+function frame(lines: readonly string[], width: number, theme: Theme, title: string): string[] {
+  const border = (s: string) => theme.fg("borderAccent", s);
+  const inner = Math.max(1, width - 2);
+  const paddingX = 2;
+  const paddingY = 1;
+  const contentWidth = Math.max(1, inner - paddingX * 2);
+
+  const titlePlain = ` ${truncateToWidth(title, Math.max(1, inner - 4), "…")} `;
+  const titleVisible = visibleWidth(titlePlain);
+  const leftDash = 2;
+  const rightDash = Math.max(1, inner - leftDash - titleVisible);
+  const top =
+    `${border("╭")}${border("─".repeat(leftDash))}` +
+    `${theme.fg("accent", theme.bold(titlePlain))}` +
+    `${border("─".repeat(rightDash))}${border("╮")}`;
+
+  const blank = `${border("│")}${" ".repeat(inner)}${border("│")}`;
+  const out: string[] = [top];
+  for (let i = 0; i < paddingY; i += 1) out.push(blank);
+  for (const line of lines) {
+    out.push(
+      `${border("│")}${" ".repeat(paddingX)}${pad(line, contentWidth)}${" ".repeat(paddingX)}${border("│")}`,
+    );
+  }
+  for (let i = 0; i < paddingY; i += 1) out.push(blank);
+  out.push(`${border("╰")}${border("─".repeat(inner))}${border("╯")}`);
+  return out.map((line) => truncateToWidth(line, width, ""));
+}

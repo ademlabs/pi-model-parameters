@@ -1,0 +1,9 @@
+# Dependencies
+node_modules/
+
+# Reference / scratch material
+reference/
+*.zip
+
+# OS noise
+.DS_Store
