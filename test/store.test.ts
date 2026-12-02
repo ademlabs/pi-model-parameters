@@ -6,9 +6,12 @@ import * as path from "node:path";
 import {
   loadFromFiles,
   parseConfig,
+  parseSettings,
   pickWriteTarget,
   saveTo,
   readConfigFile,
+  loadSettingsFrom,
+  saveSettingsTo,
   modelKey,
   type Config,
 } from "../src/store.ts";
@@ -79,6 +82,41 @@ test("saveTo round-trips and creates parent dirs", () => {
   assert.equal(saveTo(file, config), true);
   const back = readConfigFile(file);
   assert.equal(back["prov:m"].params.temperature, 0.2);
+});
+
+test("parseSettings: boolean flag only", () => {
+  assert.deepEqual(parseSettings({ applyPresetImmediately: true }), { applyPresetImmediately: true });
+  assert.deepEqual(parseSettings({ applyPresetImmediately: false }), { applyPresetImmediately: false });
+  assert.deepEqual(parseSettings({ applyPresetImmediately: "yes" }), {});
+  assert.deepEqual(parseSettings(null), {});
+  assert.deepEqual(parseSettings([1, 2]), {});
+});
+
+test("parseConfig ignores the reserved settings key", () => {
+  const parsed = parseConfig({
+    settings: { applyPresetImmediately: true },
+    "a:b": { params: { temperature: 0.5 }, presets: {} },
+  });
+  assert.deepEqual(parsed, { "a:b": { params: { temperature: 0.5 }, presets: {} } });
+});
+
+test("saveSettingsTo round-trips and preserves model entries", () => {
+  const dir = tempDir();
+  const file = path.join(dir, "model-params.json");
+  writeJson(file, { "prov:m": { params: { temperature: 0.3 }, presets: {} } });
+  assert.equal(saveSettingsTo(file, { applyPresetImmediately: true }), true);
+  const back = readConfigFile(file);
+  assert.equal(back["prov:m"].params.temperature, 0.3, "model entries preserved");
+  assert.equal(loadSettingsFrom(file).applyPresetImmediately, true);
+});
+
+test("saveSettingsTo clears the settings key when empty", () => {
+  const dir = tempDir();
+  const file = path.join(dir, "model-params.json");
+  writeJson(file, { settings: { applyPresetImmediately: true } });
+  assert.equal(saveSettingsTo(file, {}), true);
+  assert.deepEqual(loadSettingsFrom(file), {});
+  assert.deepEqual(readConfigFile(file), {});
 });
 
 test("stepValue: stepping, clamping, integers, maxOverride", () => {

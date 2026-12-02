@@ -25,6 +25,7 @@ import {
   type ModelParams,
   type ParamValue,
 } from "./profiles.ts";
+import type { Settings } from "./store.ts";
 
 const ADD_ROW = "+ Add param";
 const CUSTOM_ROW = "[custom]";
@@ -42,6 +43,10 @@ export interface ParamEditorOptions {
   presets: Record<string, ModelParams>;
   /** Caps max_tokens stepping when known. */
   modelMaxTokens?: number;
+  /** Working copy — mutated in place by the settings toggle. */
+  settings: Settings;
+  /** Read-only presets picker: opens on the presets screen, only select & apply. */
+  presetsOnly?: boolean;
   /** Called on Esc (save & close) with the final draft and presets. */
   onSave: (params: ModelParams, presets: Record<string, ModelParams>) => void;
   /** Called on close. `saved` is false for q (quit without saving). */
@@ -49,6 +54,7 @@ export interface ParamEditorOptions {
 }
 
 type Mode = "list" | "edit" | "add" | "presets" | "preset-name" | "custom-name" | "custom-value" | "confirm";
+type Tab = "params" | "settings";
 
 interface InlineEdit {
   buffer: string;
@@ -74,6 +80,8 @@ export class ParamEditor {
   private readonly params: ModelParams;
   private readonly presets: Record<string, ModelParams>;
   private readonly modelMaxTokens?: number;
+  private readonly settings: Settings;
+  private readonly presetsOnly: boolean;
   private readonly onSave: (params: ModelParams, presets: Record<string, ModelParams>) => void;
   private readonly onClose: (saved: boolean) => void;
 
@@ -86,6 +94,10 @@ export class ParamEditor {
   private customName: string | null = null;
   /** Preset targeted by the confirm modal (null when not confirming). */
   private confirmTarget: string | null = null;
+  /** Mode the confirm modal returns to (scoped to where it was opened). */
+  private confirmReturnMode: Mode = "presets";
+  /** Active tab — "params" is the parameter editor, "settings" is the settings tab. */
+  private tab: Tab = "params";
   /** Active inline-edit buffer (edit / preset-name / custom-name / custom-value). */
   private edit: InlineEdit | null = null;
 
@@ -100,7 +112,10 @@ export class ParamEditor {
     this.params = opts.params;
     this.presets = opts.presets;
     this.modelMaxTokens = opts.modelMaxTokens;
+    this.settings = opts.settings;
+    this.presetsOnly = opts.presetsOnly ?? false;
     this.onSave = opts.onSave;
+    if (this.presetsOnly) this.mode = "presets";
     this.onClose = opts.onClose;
   }
 
@@ -114,16 +129,21 @@ export class ParamEditor {
     const contentWidth = Math.max(1, width - 2 - 4);
     const footer = this.footerLines(contentWidth);
     const content = this.buildContent(contentWidth);
-    const room = inner - footer.length;
+    const room = inner - footer.length - (this.presetsOnly ? 0 : 1); // tab bar takes one row
     let body: string[];
     if (content.length > room) {
       const hidden = content.length - room + 1;
       body = [...content.slice(0, Math.max(0, room - 1)), this.theme.fg("dim", `↓ ${hidden} more`)];
     } else {
-      body = [...content, ...Array<string>(room - content.length).fill("")];
+      body = [...content, ...Array<string>(Math.max(0, room - content.length)).fill("")];
     }
     body.push(...footer);
-    this.cachedLines = frame(body, width, this.theme, this.titlePill());
+    this.cachedLines = frame(
+      this.presetsOnly ? body : [this.tabBar(), ...body],
+      width,
+      this.theme,
+      this.titlePill(),
+    );
     this.cachedWidth = width;
     return this.cachedLines;
   }
@@ -166,23 +186,53 @@ export class ParamEditor {
       if (data === "y") {
         const name = this.confirmTarget;
         if (name) this.presets[name] = { ...this.params };
-        this.mode = "presets";
-      } else if (data === "n" || matchesKey(data, Key.escape)) {
-        this.mode = "presets";
+        this.mode = this.confirmReturnMode;
+        this.confirmTarget = null;
+        this.invalidate();
+        return;
       }
-      this.confirmTarget = null;
+      if (data === "n" || matchesKey(data, Key.escape)) {
+        this.mode = this.confirmReturnMode;
+        this.confirmTarget = null;
+        this.invalidate();
+        return;
+      }
       this.invalidate();
       return;
     }
 
     if (this.mode === "presets") {
       const names = Object.keys(this.presets);
+      if (this.presetsOnly) {
+        if (names.length > 0) {
+          if (matchesKey(data, Key.up)) this.presetSel = (this.presetSel + names.length - 1) % names.length;
+          else if (matchesKey(data, Key.down)) this.presetSel = (this.presetSel + 1) % names.length;
+          else if (matchesKey(data, Key.enter)) {
+            const name = names[this.presetSel];
+            if (name) this.applyPreset(name);
+            this.onSave(this.params, this.presets);
+            this.onClose(true);
+            return;
+          }
+        }
+        if (matchesKey(data, Key.escape)) {
+          this.onClose(false);
+          return;
+        }
+        this.invalidate();
+        return;
+      }
       if (names.length > 0) {
         if (matchesKey(data, Key.up)) this.presetSel = (this.presetSel + names.length - 1) % names.length;
         else if (matchesKey(data, Key.down)) this.presetSel = (this.presetSel + 1) % names.length;
         else if (matchesKey(data, Key.enter)) {
           const name = names[this.presetSel];
           if (name) this.applyPreset(name);
+          if (this.settings.applyPresetImmediately) {
+            this.onSave(this.params, this.presets);
+            this.onClose(true);
+            return;
+          }
           this.mode = "list";
         } else if (data === "d") {
           const name = names[this.presetSel];
@@ -194,6 +244,7 @@ export class ParamEditor {
           const name = names[this.presetSel];
           if (name) {
             this.confirmTarget = name;
+            this.confirmReturnMode = "presets";
             this.mode = "confirm";
           }
         }
@@ -203,6 +254,36 @@ export class ParamEditor {
         this.mode = "preset-name";
       } else if (matchesKey(data, Key.escape)) {
         this.mode = "list";
+      }
+      this.invalidate();
+      return;
+    }
+
+    // settings tab
+    if (this.tab === "settings") {
+      if (matchesKey(data, Key.tab)) {
+        this.tab = "params";
+        this.invalidate();
+        return;
+      }
+      if (
+        matchesKey(data, Key.left) ||
+        matchesKey(data, Key.right) ||
+        data === " " ||
+        matchesKey(data, Key.enter)
+      ) {
+        this.settings.applyPresetImmediately = !this.settings.applyPresetImmediately;
+        this.invalidate();
+        return;
+      }
+      if (matchesKey(data, Key.escape)) {
+        this.onSave(this.params, this.presets);
+        this.onClose(true);
+        return;
+      }
+      if (data === "q") {
+        this.onClose(false); // quit without saving
+        return;
       }
       this.invalidate();
       return;
@@ -237,6 +318,8 @@ export class ParamEditor {
     } else if (data === "p") {
       this.presetSel = 0;
       this.mode = "presets";
+    } else if (matchesKey(data, Key.tab)) {
+      this.tab = "settings";
     } else if (data === "q") {
       this.onClose(false); // quit without saving
       return;
@@ -401,6 +484,20 @@ export class ParamEditor {
   // rendering
   // ------------------------------------------------------------------
 
+  private tabBar(): string {
+    const tabs: Array<{ id: Tab; label: string }> = [
+      { id: "params", label: "Params" },
+      { id: "settings", label: "Settings" },
+    ];
+    return tabs
+      .map((t) =>
+        t.id === this.tab
+          ? this.theme.fg("accent", this.theme.bold(`[${t.label}]`))
+          : this.theme.fg("dim", ` ${t.label} `),
+      )
+      .join("  ");
+  }
+
   private innerRows(): number {
     const rows = this.tui?.terminal.rows ?? 24;
     const available = Math.max(MIN_INNER_ROWS + FRAME_CHROME, Math.floor(rows * 0.85));
@@ -408,6 +505,8 @@ export class ParamEditor {
   }
 
   private titlePill(): string {
+    if (this.presetsOnly) return "Presets";
+    if (this.tab === "settings") return "Settings";
     if (this.mode === "add") return "Add param";
     if (this.mode === "confirm") return "Confirm overwrite";
     if (this.mode === "presets") return "Presets";
@@ -419,6 +518,21 @@ export class ParamEditor {
   }
 
   private hints(): KeyHint[] {
+    if (this.presetsOnly) {
+      return [
+        { key: "↑↓", label: "select" },
+        { key: "enter", label: "apply" },
+        { key: "esc", label: "cancel" },
+      ];
+    }
+    if (this.tab === "settings") {
+      return [
+        { key: "←/→", label: "toggle" },
+        { key: "tab", label: "params" },
+        { key: "esc", label: "save & close" },
+        { key: "q", label: "quit" },
+      ];
+    }
     switch (this.mode) {
       case "edit":
         return [
@@ -491,6 +605,14 @@ export class ParamEditor {
   private buildContent(width: number): string[] {
     const labelW = Math.min(42, Math.max(10, Math.floor(width * 0.45)));
 
+    if (this.tab === "settings") {
+      const on = this.settings.applyPresetImmediately === true;
+      return [
+        this.row(labelW, "Apply preset immediately", on ? "on" : "off", true),
+        this.theme.fg("dim", "  Applying a preset saves and closes the modal"),
+      ];
+    }
+
     if (this.mode === "custom-name" || this.mode === "custom-value") {
       const lines: string[] = [];
       if (this.mode === "custom-name") {
@@ -531,7 +653,12 @@ export class ParamEditor {
       }
       const names = Object.keys(this.presets);
       if (names.length === 0) {
-        lines.push(this.theme.fg("muted", "  (no presets — press s to save the current values)"));
+        lines.push(
+          this.theme.fg(
+            "muted",
+            this.presetsOnly ? "  (no presets)" : "  (no presets — press s to save the current values)",
+          ),
+        );
       } else {
         names.forEach((name, i) => {
           const sel = i === this.presetSel;

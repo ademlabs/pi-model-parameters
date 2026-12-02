@@ -16,7 +16,7 @@ import type {
 import { getApiProvider, registerBuiltInApiProviders } from "@earendil-works/pi-ai/compat";
 import { ParamEditor } from "./param-editor.ts";
 import { CURATED_PARAMS, type ModelParams } from "./profiles.ts";
-import { loadConfig, modelKey, saveConfig, type Config } from "./store.ts";
+import { loadConfig, loadSettings, modelKey, saveConfig, type Config } from "./store.ts";
 
 const STATUS_KEY = "model-params";
 
@@ -136,63 +136,77 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.setStatus(STATUS_KEY, statusText(modelKey(event.model.provider, event.model.id)));
   });
 
+  async function openEditor(
+    ctx: ExtensionCommandContext,
+    command: string,
+    presetsOnly: boolean,
+  ): Promise<void> {
+    if (!ctx.hasUI) return;
+    if (ctx.mode !== "tui") {
+      ctx.ui.notify(`/${command} requires the interactive TUI`, "error");
+      return;
+    }
+    const model = ctx.model;
+    if (!model) {
+      ctx.ui.notify("No active model", "warning");
+      return;
+    }
+
+    const cfg = loadConfig(ctx.cwd);
+    const settings = loadSettings();
+    const key = modelKey(model.provider, model.id);
+    const entry = cfg[key] ?? { params: {}, presets: {} };
+    const draft: ModelParams = { ...entry.params };
+    const presets: Record<string, ModelParams> = structuredClone(entry.presets);
+    const rows = [
+      ...CURATED_PARAMS.map((p) => p.name),
+      ...Object.keys(draft).filter((k) => !CURATED_PARAMS.some((p) => p.name === k)),
+    ];
+
+    const saved = await ctx.ui.custom<boolean>(
+      (tui, theme, _kb, done) =>
+        new ParamEditor({
+          theme,
+          tui,
+          modelLabel: `${model.provider}/${model.id}`,
+          rows,
+          params: draft,
+          presets,
+          modelMaxTokens: model.maxTokens,
+          settings,
+          presetsOnly,
+          onSave: () => {},
+          onClose: (saved) => done(saved),
+        }),
+      // 108 cols = longest hint (~98) + frame padding; wider wraps nothing,
+      // narrower lets the hint wrap to a second line.
+      { overlay: true, overlayOptions: { width: 108 } },
+    );
+    if (!saved) return;
+
+    // Persist (project file if it exists, else global), then apply.
+    const next: Config = structuredClone(cfg);
+    next[key] = { params: draft, presets };
+    const ok = saveConfig(ctx.cwd, next, settings);
+    if (Object.keys(draft).length > 0) store.set(key, draft);
+    else store.delete(key);
+    syncInterceptors(pi, ctx.modelRegistry.getAll(), (msg) => ctx.ui.notify(msg, "warning"));
+    ctx.ui.setStatus(STATUS_KEY, statusText(key));
+    ctx.ui.notify(
+      ok
+        ? `Params saved for ${model.id}`
+        : "Params applied for this session only (could not write config)",
+      ok ? "info" : "warning",
+    );
+  }
+
   pi.registerCommand("mp", {
     description: "Edit sampling parameters for the active model",
-    handler: async (_args: string, ctx: ExtensionCommandContext) => {
-      if (!ctx.hasUI) return;
-      if (ctx.mode !== "tui") {
-        ctx.ui.notify("/mp requires the interactive TUI", "error");
-        return;
-      }
-      const model = ctx.model;
-      if (!model) {
-        ctx.ui.notify("No active model", "warning");
-        return;
-      }
+    handler: async (_args: string, ctx: ExtensionCommandContext) => openEditor(ctx, "mp", false),
+  });
 
-      const cfg = loadConfig(ctx.cwd);
-      const key = modelKey(model.provider, model.id);
-      const entry = cfg[key] ?? { params: {}, presets: {} };
-      const draft: ModelParams = { ...entry.params };
-      const presets: Record<string, ModelParams> = structuredClone(entry.presets);
-      const rows = [
-        ...CURATED_PARAMS.map((p) => p.name),
-        ...Object.keys(draft).filter((k) => !CURATED_PARAMS.some((p) => p.name === k)),
-      ];
-
-      const saved = await ctx.ui.custom<boolean>(
-        (tui, theme, _kb, done) =>
-          new ParamEditor({
-            theme,
-            tui,
-            modelLabel: `${model.provider}/${model.id}`,
-            rows,
-            params: draft,
-            presets,
-            modelMaxTokens: model.maxTokens,
-            onSave: () => {},
-            onClose: (saved) => done(saved),
-          }),
-        // 108 cols = longest hint (~98) + frame padding; wider wraps nothing,
-        // narrower lets the hint wrap to a second line.
-        { overlay: true, overlayOptions: { width: 108 } },
-      );
-      if (!saved) return;
-
-      // Persist (project file if it exists, else global), then apply.
-      const next: Config = structuredClone(cfg);
-      next[key] = { params: draft, presets };
-      const ok = saveConfig(ctx.cwd, next);
-      if (Object.keys(draft).length > 0) store.set(key, draft);
-      else store.delete(key);
-      syncInterceptors(pi, ctx.modelRegistry.getAll(), (msg) => ctx.ui.notify(msg, "warning"));
-      ctx.ui.setStatus(STATUS_KEY, statusText(key));
-      ctx.ui.notify(
-        ok
-          ? `Params saved for ${model.id}`
-          : "Params applied for this session only (could not write config)",
-        ok ? "info" : "warning",
-      );
-    },
+  pi.registerCommand("mpp", {
+    description: "Select and apply a model sampling parameter preset",
+    handler: async (_args: string, ctx: ExtensionCommandContext) => openEditor(ctx, "mpp", true),
   });
 }

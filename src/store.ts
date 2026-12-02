@@ -15,6 +15,28 @@ export interface ModelConfig {
 /** Keyed by "provider:modelId". */
 export type Config = Record<string, ModelConfig>;
 
+/** Global-only settings, stored under the reserved "settings" key. */
+export interface Settings {
+  applyPresetImmediately?: boolean;
+}
+
+export const SETTINGS_KEY = "settings";
+
+export function parseSettings(raw: unknown): Settings {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const v = (raw as Record<string, unknown>).applyPresetImmediately;
+  return typeof v === "boolean" ? { applyPresetImmediately: v } : {};
+}
+
+function readRawJson(file: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function modelKey(provider: string, modelId: string): string {
   return `${provider}:${modelId}`;
 }
@@ -32,6 +54,7 @@ export function parseConfig(data: unknown): Config {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return {};
   const out: Config = {};
   for (const [key, raw] of Object.entries(data as Record<string, unknown>)) {
+    if (key === SETTINGS_KEY) continue;
     if (typeof raw !== "object" || raw === null) continue;
     const entry = raw as { params?: unknown; presets?: unknown };
     out[key] = {
@@ -81,6 +104,30 @@ export function loadConfig(cwd: string): Config {
   return loadFromFiles(globalConfigPath(), projectConfigPath(cwd));
 }
 
-export function saveConfig(cwd: string, config: Config): boolean {
-  return saveTo(pickWriteTarget(globalConfigPath(), projectConfigPath(cwd)), config);
+export function loadSettings(): Settings {
+  return loadSettingsFrom(globalConfigPath());
+}
+
+export function loadSettingsFrom(file: string): Settings {
+  return parseSettings(readRawJson(file)[SETTINGS_KEY]);
+}
+
+export function saveSettingsTo(file: string, settings: Settings): boolean {
+  try {
+    const raw = readRawJson(file);
+    const next: Record<string, unknown> = { ...raw };
+    if (Object.keys(settings).length > 0) next[SETTINGS_KEY] = settings;
+    else delete next[SETTINGS_KEY];
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(next, null, 2) + "\n");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function saveConfig(cwd: string, config: Config, settings?: Settings): boolean {
+  const modelsOk = saveTo(pickWriteTarget(globalConfigPath(), projectConfigPath(cwd)), config);
+  if (settings === undefined) return modelsOk;
+  return modelsOk && saveSettingsTo(globalConfigPath(), settings);
 }
