@@ -671,7 +671,7 @@ export class ParamEditor {
       {
         key: "debug",
         label: "Debug logging",
-        hint: "Log sampling params to the debug log file",
+        hint: "Log debugging information",
       },
       {
         key: "debugLogPath",
