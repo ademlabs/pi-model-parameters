@@ -12,13 +12,15 @@ export interface ParamProfile {
   step: number;
   /** Round results to whole numbers (e.g. top_k, seed). */
   integer?: boolean;
+  /** Show a horizontal bar in the list (default true). False for unbounded params. */
+  slider?: boolean;
 }
 
 /** Always shown in the /mp list, in this order. */
 export const CURATED_PARAMS: ParamProfile[] = [
-  { name: "temperature", label: "Temperature", min: 0, max: 2, step: 0.1 },
+  { name: "temperature", label: "Temperature", min: 0, max: 2, step: 0.05 },
   { name: "top_p", label: "Top P", min: 0, max: 1, step: 0.05 },
-  { name: "top_k", label: "Top K", min: 1, max: 1000, step: 1, integer: true },
+  { name: "top_k", label: "Top K", min: 1, max: 1000, step: 1, integer: true, slider: false },
   { name: "min_p", label: "Min P", min: 0, max: 1, step: 0.05 },
 ];
 
@@ -28,7 +30,7 @@ export const EXTRA_PARAMS: ParamProfile[] = [
   { name: "repetition_penalty", label: "Repetition Penalty", min: 0.5, max: 2, step: 0.05 },
   { name: "presence_penalty", label: "Presence Penalty", min: -2, max: 2, step: 0.1 },
   { name: "frequency_penalty", label: "Frequency Penalty", min: -2, max: 2, step: 0.1 },
-  { name: "seed", label: "Seed", min: 0, max: 2 ** 31 - 1, step: 1, integer: true },
+  { name: "seed", label: "Seed", min: 0, max: 2 ** 31 - 1, step: 1, integer: true, slider: false },
 ];
 
 export function getProfile(name: string): ParamProfile | undefined {
@@ -66,10 +68,12 @@ export function stepValue(
   delta: 1 | -1,
   profile: ParamProfile,
   maxOverride?: number,
+  stepOverride?: number,
 ): number {
   const base = typeof value === "number" ? value : 0;
   const max = maxOverride ?? profile.max;
-  let next = base + delta * profile.step;
+  const step = stepOverride ?? profile.step;
+  let next = base + delta * step;
   if (profile.integer) next = Math.round(next);
   next = Math.min(Math.max(next, profile.min), max);
   // Round float drift (0.1 + 0.2 = 0.30000000000000004) to 2 decimals.

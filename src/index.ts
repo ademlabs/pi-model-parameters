@@ -212,12 +212,12 @@ export default function (pi: ExtensionAPI) {
     );
   }
 
-  pi.registerShortcut("ctrl+m", {
+  pi.registerShortcut("ctrl+shift+m", {
     description: "Edit sampling parameters for the active model",
     handler: (ctx) => openEditor(ctx, "mp", false),
   });
 
-  pi.registerShortcut("ctrl+n", {
+  pi.registerShortcut("ctrl+shift+n", {
     description: "Select and apply a model sampling parameter preset",
     handler: (ctx) => openEditor(ctx, "mpp", true),
   });
