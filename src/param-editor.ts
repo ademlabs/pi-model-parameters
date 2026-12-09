@@ -98,6 +98,8 @@ export class ParamEditor {
   private confirmReturnMode: Mode = "presets";
   /** Active tab — "params" is the parameter editor, "settings" is the settings tab. */
   private tab: Tab = "params";
+  /** Selected row in the settings tab. */
+  private settingsSel = 0;
   /** Active inline-edit buffer (edit / preset-name / custom-name / custom-value). */
   private edit: InlineEdit | null = null;
 
@@ -266,16 +268,6 @@ export class ParamEditor {
         this.invalidate();
         return;
       }
-      if (
-        matchesKey(data, Key.left) ||
-        matchesKey(data, Key.right) ||
-        data === " " ||
-        matchesKey(data, Key.enter)
-      ) {
-        this.settings.applyPresetImmediately = !this.settings.applyPresetImmediately;
-        this.invalidate();
-        return;
-      }
       if (matchesKey(data, Key.escape)) {
         this.onSave(this.params, this.presets);
         this.onClose(true);
@@ -284,6 +276,20 @@ export class ParamEditor {
       if (data === "q") {
         this.onClose(false); // quit without saving
         return;
+      }
+      const rows = this.settingsRows();
+      if (matchesKey(data, Key.up)) {
+        this.settingsSel = (this.settingsSel + rows.length - 1) % rows.length;
+      } else if (matchesKey(data, Key.down)) {
+        this.settingsSel = (this.settingsSel + 1) % rows.length;
+      } else if (
+        matchesKey(data, Key.left) ||
+        matchesKey(data, Key.right) ||
+        data === " " ||
+        matchesKey(data, Key.enter)
+      ) {
+        const row = rows[this.settingsSel];
+        if (row) this.settings[row.key] = !(this.settings[row.key] === true);
       }
       this.invalidate();
       return;
@@ -527,6 +533,7 @@ export class ParamEditor {
     }
     if (this.tab === "settings") {
       return [
+        { key: "↑↓", label: "select" },
         { key: "←/→", label: "toggle" },
         { key: "tab", label: "params" },
         { key: "esc", label: "save & close" },
@@ -602,15 +609,32 @@ export class ParamEditor {
     return this.theme.fg("accent", text);
   }
 
+  private settingsRows(): Array<{ key: "applyPresetImmediately" | "debug"; label: string; hint: string }> {
+    return [
+      {
+        key: "applyPresetImmediately",
+        label: "Apply preset immediately",
+        hint: "Applying a preset saves and closes the modal",
+      },
+      {
+        key: "debug",
+        label: "Debug logging",
+        hint: "Log sampling params to /tmp/pi-sampling.log",
+      },
+    ];
+  }
+
   private buildContent(width: number): string[] {
     const labelW = Math.min(42, Math.max(10, Math.floor(width * 0.45)));
 
     if (this.tab === "settings") {
-      const on = this.settings.applyPresetImmediately === true;
-      return [
-        this.row(labelW, "Apply preset immediately", on ? "on" : "off", true),
-        this.theme.fg("dim", "  Applying a preset saves and closes the modal"),
-      ];
+      const lines: string[] = [];
+      this.settingsRows().forEach((row, i) => {
+        const on = this.settings[row.key] === true;
+        lines.push(this.row(labelW, row.label, on ? "on" : "off", i === this.settingsSel));
+        lines.push(this.theme.fg("dim", `  ${row.hint}`));
+      });
+      return lines;
     }
 
     if (this.mode === "custom-name" || this.mode === "custom-value") {

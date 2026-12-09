@@ -18,14 +18,18 @@ export type Config = Record<string, ModelConfig>;
 /** Global-only settings, stored under the reserved "settings" key. */
 export interface Settings {
   applyPresetImmediately?: boolean;
+  debug?: boolean;
 }
 
 export const SETTINGS_KEY = "settings";
 
 export function parseSettings(raw: unknown): Settings {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
-  const v = (raw as Record<string, unknown>).applyPresetImmediately;
-  return typeof v === "boolean" ? { applyPresetImmediately: v } : {};
+  const r = raw as Record<string, unknown>;
+  const out: Settings = {};
+  if (typeof r.applyPresetImmediately === "boolean") out.applyPresetImmediately = r.applyPresetImmediately;
+  if (typeof r.debug === "boolean") out.debug = r.debug;
+  return out;
 }
 
 function readRawJson(file: string): Record<string, unknown> {

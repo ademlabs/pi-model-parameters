@@ -5,6 +5,7 @@
  * project override). Application: a streamSimple wrapper registered on each
  * affected provider injects saved params into every request for that model.
  */
+import { appendFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type {
   Api,
@@ -125,6 +126,16 @@ function statusText(key: string): string | undefined {
 export default function (pi: ExtensionAPI) {
   // Ensure getApiProvider() resolves the built-in api implementations.
   registerBuiltInApiProviders();
+
+  pi.on("before_provider_request", (event) => {
+    if (!loadSettings().debug) return;
+    const payload = event.payload as Record<string, unknown>;
+    const { temperature, top_p, top_k, min_p, presence_penalty } = payload;
+    appendFileSync(
+      "/tmp/pi-sampling.log",
+      JSON.stringify({ temperature, top_p, top_k, min_p, presence_penalty }) + "\n",
+    );
+  });
 
   pi.on("session_start", (_event, ctx) => {
     loadStore(ctx.cwd);

@@ -88,6 +88,9 @@ test("parseSettings: boolean flag only", () => {
   assert.deepEqual(parseSettings({ applyPresetImmediately: true }), { applyPresetImmediately: true });
   assert.deepEqual(parseSettings({ applyPresetImmediately: false }), { applyPresetImmediately: false });
   assert.deepEqual(parseSettings({ applyPresetImmediately: "yes" }), {});
+  assert.deepEqual(parseSettings({ debug: true }), { debug: true });
+  assert.deepEqual(parseSettings({ debug: "yes" }), {});
+  assert.deepEqual(parseSettings({ applyPresetImmediately: true, debug: false }), { applyPresetImmediately: true, debug: false });
   assert.deepEqual(parseSettings(null), {});
   assert.deepEqual(parseSettings([1, 2]), {});
 });
