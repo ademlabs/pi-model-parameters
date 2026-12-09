@@ -53,7 +53,7 @@ export interface ParamEditorOptions {
   onClose: (saved: boolean) => void;
 }
 
-type Mode = "list" | "edit" | "add" | "presets" | "preset-name" | "custom-name" | "custom-value" | "confirm";
+type Mode = "list" | "edit" | "add" | "presets" | "preset-name" | "custom-name" | "custom-value" | "confirm" | "settings-path";
 type Tab = "params" | "settings";
 
 interface InlineEdit {
@@ -105,6 +105,32 @@ export class ParamEditor {
 
   private cachedLines: readonly string[] | undefined;
   private cachedWidth = 0;
+  /** Snapshot taken at construction; Esc saves only when this differs. */
+  private readonly initialSnapshot: string;
+
+  private snapshot(): string {
+    type JsonValue = string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };
+    const norm = (o: JsonValue): JsonValue => {
+      if (Array.isArray(o)) return o.map(norm);
+      if (typeof o === "object" && o !== null) {
+        return Object.fromEntries(
+          Object.entries(o)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, v]) => [k, norm(v)]),
+        );
+      }
+      return o;
+    };
+    return JSON.stringify({
+      params: norm(this.params as JsonValue),
+      presets: norm(this.presets as JsonValue),
+      settings: norm(this.settings as JsonValue),
+    });
+  }
+
+  private isDirty(): boolean {
+    return this.snapshot() !== this.initialSnapshot;
+  }
 
   constructor(opts: ParamEditorOptions) {
     this.theme = opts.theme;
@@ -119,6 +145,7 @@ export class ParamEditor {
     this.onSave = opts.onSave;
     if (this.presetsOnly) this.mode = "presets";
     this.onClose = opts.onClose;
+    this.initialSnapshot = this.snapshot();
   }
 
   invalidate(): void {
@@ -155,7 +182,8 @@ export class ParamEditor {
       this.mode === "edit" ||
       this.mode === "preset-name" ||
       this.mode === "custom-name" ||
-      this.mode === "custom-value"
+      this.mode === "custom-value" ||
+      this.mode === "settings-path"
     ) {
       this.handleInlineEdit(data);
       this.invalidate();
@@ -269,8 +297,12 @@ export class ParamEditor {
         return;
       }
       if (matchesKey(data, Key.escape)) {
-        this.onSave(this.params, this.presets);
-        this.onClose(true);
+        if (this.isDirty()) {
+          this.onSave(this.params, this.presets);
+          this.onClose(true);
+        } else {
+          this.onClose(false); // nothing changed: don't save or update
+        }
         return;
       }
       if (data === "q") {
@@ -282,14 +314,22 @@ export class ParamEditor {
         this.settingsSel = (this.settingsSel + rows.length - 1) % rows.length;
       } else if (matchesKey(data, Key.down)) {
         this.settingsSel = (this.settingsSel + 1) % rows.length;
+      } else if (matchesKey(data, Key.enter)) {
+        const row = rows[this.settingsSel];
+        if (row?.key === "debugLogPath") {
+          const cur = this.settings.debugLogPath ?? "";
+          this.edit = { buffer: cur, cursor: cur.length };
+          this.mode = "settings-path";
+        } else if (row) {
+          this.settings[row.key] = !(this.settings[row.key] === true);
+        }
       } else if (
         matchesKey(data, Key.left) ||
         matchesKey(data, Key.right) ||
-        data === " " ||
-        matchesKey(data, Key.enter)
+        data === " "
       ) {
         const row = rows[this.settingsSel];
-        if (row) this.settings[row.key] = !(this.settings[row.key] === true);
+        if (row && row.key !== "debugLogPath") this.settings[row.key] = !(this.settings[row.key] === true);
       }
       this.invalidate();
       return;
@@ -331,8 +371,12 @@ export class ParamEditor {
       return;
     }
     if (matchesKey(data, Key.escape)) {
-      this.onSave(this.params, this.presets);
-      this.onClose(true);
+      if (this.isDirty()) {
+        this.onSave(this.params, this.presets);
+        this.onClose(true);
+      } else {
+        this.onClose(false); // nothing changed: don't save or update
+      }
       return;
     }
     this.invalidate();
@@ -404,6 +448,11 @@ export class ParamEditor {
       if (name && t !== "") this.addCustomParam(name, parseValue(t));
       this.mode = "list";
     }
+    if (this.mode === "settings-path") {
+      if (t) this.settings.debugLogPath = t;
+      else delete this.settings.debugLogPath;
+      this.mode = "list";
+    }
     this.edit = null;
   }
 
@@ -418,6 +467,8 @@ export class ParamEditor {
     } else if (this.mode === "custom-value") {
       this.customName = null;
       this.mode = "add";
+    } else if (this.mode === "settings-path") {
+      this.mode = "list";
     }
     this.edit = null;
   }
@@ -535,6 +586,7 @@ export class ParamEditor {
       return [
         { key: "↑↓", label: "select" },
         { key: "←/→", label: "toggle" },
+        { key: "enter", label: "edit path" },
         { key: "tab", label: "params" },
         { key: "esc", label: "save & close" },
         { key: "q", label: "quit" },
@@ -609,7 +661,7 @@ export class ParamEditor {
     return this.theme.fg("accent", text);
   }
 
-  private settingsRows(): Array<{ key: "applyPresetImmediately" | "debug"; label: string; hint: string }> {
+  private settingsRows(): Array<{ key: "applyPresetImmediately" | "debug" | "debugLogPath"; label: string; hint: string }> {
     return [
       {
         key: "applyPresetImmediately",
@@ -619,7 +671,12 @@ export class ParamEditor {
       {
         key: "debug",
         label: "Debug logging",
-        hint: "Log sampling params to /tmp/pi-sampling.log",
+        hint: "Log sampling params to the debug log file",
+      },
+      {
+        key: "debugLogPath",
+        label: "Debug log path",
+        hint: "File the debug log is appended to (default /tmp/pi-sampling.log)",
       },
     ];
   }
@@ -628,10 +685,20 @@ export class ParamEditor {
     const labelW = Math.min(42, Math.max(10, Math.floor(width * 0.45)));
 
     if (this.tab === "settings") {
+      if (this.mode === "settings-path") {
+        return [
+          this.theme.fg("muted", "debug log path"),
+          "  " + this.renderInlineEdit(),
+        ];
+      }
       const lines: string[] = [];
       this.settingsRows().forEach((row, i) => {
-        const on = this.settings[row.key] === true;
-        lines.push(this.row(labelW, row.label, on ? "on" : "off", i === this.settingsSel));
+        if (row.key === "debugLogPath") {
+          lines.push(this.row(labelW, row.label, this.settings.debugLogPath ?? "/tmp/pi-sampling.log", i === this.settingsSel));
+        } else {
+          const on = this.settings[row.key] === true;
+          lines.push(this.row(labelW, row.label, on ? "on" : "off", i === this.settingsSel));
+        }
         lines.push(this.theme.fg("dim", `  ${row.hint}`));
       });
       return lines;

@@ -91,6 +91,9 @@ test("parseSettings: boolean flag only", () => {
   assert.deepEqual(parseSettings({ debug: true }), { debug: true });
   assert.deepEqual(parseSettings({ debug: "yes" }), {});
   assert.deepEqual(parseSettings({ applyPresetImmediately: true, debug: false }), { applyPresetImmediately: true, debug: false });
+  assert.deepEqual(parseSettings({ debugLogPath: "/tmp/x.log" }), { debugLogPath: "/tmp/x.log" });
+  assert.deepEqual(parseSettings({ debugLogPath: "  " }), {});
+  assert.deepEqual(parseSettings({ debugLogPath: 42 }), {});
   assert.deepEqual(parseSettings(null), {});
   assert.deepEqual(parseSettings([1, 2]), {});
 });

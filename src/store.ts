@@ -19,6 +19,7 @@ export type Config = Record<string, ModelConfig>;
 export interface Settings {
   applyPresetImmediately?: boolean;
   debug?: boolean;
+  debugLogPath?: string;
 }
 
 export const SETTINGS_KEY = "settings";
@@ -29,6 +30,7 @@ export function parseSettings(raw: unknown): Settings {
   const out: Settings = {};
   if (typeof r.applyPresetImmediately === "boolean") out.applyPresetImmediately = r.applyPresetImmediately;
   if (typeof r.debug === "boolean") out.debug = r.debug;
+  if (typeof r.debugLogPath === "string" && r.debugLogPath.trim()) out.debugLogPath = r.debugLogPath.trim();
   return out;
 }
 

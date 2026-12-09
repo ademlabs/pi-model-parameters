@@ -128,11 +128,12 @@ export default function (pi: ExtensionAPI) {
   registerBuiltInApiProviders();
 
   pi.on("before_provider_request", (event) => {
-    if (!loadSettings().debug) return;
+    const settings = loadSettings();
+    if (!settings.debug) return;
     const payload = event.payload as Record<string, unknown>;
     const { temperature, top_p, top_k, min_p, presence_penalty } = payload;
     appendFileSync(
-      "/tmp/pi-sampling.log",
+      settings.debugLogPath ?? "/tmp/pi-sampling.log",
       JSON.stringify({ temperature, top_p, top_k, min_p, presence_penalty }) + "\n",
     );
   });
