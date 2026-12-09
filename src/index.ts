@@ -6,7 +6,7 @@
  * affected provider injects saved params into every request for that model.
  */
 import { appendFileSync } from "node:fs";
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {
   Api,
   AssistantMessageEventStream,
@@ -149,7 +149,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   async function openEditor(
-    ctx: ExtensionCommandContext,
+    ctx: ExtensionContext,
     command: string,
     presetsOnly: boolean,
   ): Promise<void> {
@@ -211,6 +211,16 @@ export default function (pi: ExtensionAPI) {
       ok ? "info" : "warning",
     );
   }
+
+  pi.registerShortcut("ctrl+m", {
+    description: "Edit sampling parameters for the active model",
+    handler: (ctx) => openEditor(ctx, "mp", false),
+  });
+
+  pi.registerShortcut("ctrl+n", {
+    description: "Select and apply a model sampling parameter preset",
+    handler: (ctx) => openEditor(ctx, "mpp", true),
+  });
 
   pi.registerCommand("mp", {
     description: "Edit sampling parameters for the active model",
