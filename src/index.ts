@@ -131,10 +131,12 @@ export default function (pi: ExtensionAPI) {
     const settings = loadSettings();
     if (!settings.debug) return;
     const payload = event.payload as Record<string, unknown>;
-    const { temperature, top_p, top_k, min_p, presence_penalty } = payload;
+    const sampling = Object.fromEntries(
+      Object.entries(payload).filter(([, v]) => typeof v === "number" || typeof v === "boolean"),
+    );
     appendFileSync(
       settings.debugLogPath ?? "/tmp/pi-sampling.log",
-      JSON.stringify({ temperature, top_p, top_k, min_p, presence_penalty }) + "\n",
+      JSON.stringify(sampling) + "\n",
     );
   });
 
