@@ -1,6 +1,6 @@
 /**
  * The /mp overlay: a parameter list with ↑/↓ selection, ←/→ stepping,
- * Enter to edit the value in place, p for presets, Esc to save & close.
+ * Enter to edit the value in place, p for presets, q to save & close, Esc to close without saving.
  *
  * Rendered as a rounded-light modal frame (border + title pill + bottom
  * divider), obeying the active theme's colors.
@@ -23,6 +23,7 @@ import {
   parseValue,
   stepValue,
   type ModelParams,
+  type ParamProfile,
   type ParamValue,
 } from "./profiles.ts";
 import type { Settings } from "./store.ts";
@@ -47,9 +48,9 @@ export interface ParamEditorOptions {
   settings: Settings;
   /** Read-only presets picker: opens on the presets screen, only select & apply. */
   presetsOnly?: boolean;
-  /** Called on Esc (save & close) with the final draft and presets. */
+  /** Called on q (save & close) with the final draft and presets. */
   onSave: (params: ModelParams, presets: Record<string, ModelParams>) => void;
-  /** Called on close. `saved` is false for q (quit without saving). */
+  /** Called on close. `saved` is false for Esc (close without saving). */
   onClose: (saved: boolean) => void;
 }
 
@@ -296,7 +297,7 @@ export class ParamEditor {
         this.invalidate();
         return;
       }
-      if (matchesKey(data, Key.escape)) {
+      if (data === "q") {
         if (this.isDirty()) {
           this.onSave(this.params, this.presets);
           this.onClose(true);
@@ -305,8 +306,8 @@ export class ParamEditor {
         }
         return;
       }
-      if (data === "q") {
-        this.onClose(false); // quit without saving
+      if (matchesKey(data, Key.escape)) {
+        this.onClose(false); // close without saving
         return;
       }
       const rows = this.settingsRows();
@@ -353,6 +354,14 @@ export class ParamEditor {
         this.edit = { buffer: text, cursor: text.length };
         this.mode = "edit";
       }
+    } else if (matchesKey(data, Key.shift("left"))) {
+      this.stepSelected(-1, this.rows[this.selected] && getProfile(this.rows[this.selected])?.integer ? 1 : 0.05);
+    } else if (matchesKey(data, Key.shift("right"))) {
+      this.stepSelected(1, this.rows[this.selected] && getProfile(this.rows[this.selected])?.integer ? 1 : 0.05);
+    } else if (matchesKey(data, Key.alt("left"))) {
+      this.stepSelected(-1, this.altStep(this.rows[this.selected]));
+    } else if (matchesKey(data, Key.alt("right"))) {
+      this.stepSelected(1, this.altStep(this.rows[this.selected]));
     } else if (matchesKey(data, Key.left)) {
       this.stepSelected(-1);
     } else if (matchesKey(data, Key.right)) {
@@ -367,16 +376,16 @@ export class ParamEditor {
     } else if (matchesKey(data, Key.tab)) {
       this.tab = "settings";
     } else if (data === "q") {
-      this.onClose(false); // quit without saving
-      return;
-    }
-    if (matchesKey(data, Key.escape)) {
       if (this.isDirty()) {
         this.onSave(this.params, this.presets);
         this.onClose(true);
       } else {
         this.onClose(false); // nothing changed: don't save or update
       }
+      return;
+    }
+    if (matchesKey(data, Key.escape)) {
+      this.onClose(false); // close without saving
       return;
     }
     this.invalidate();
@@ -477,14 +486,27 @@ export class ParamEditor {
   // state changes
   // ------------------------------------------------------------------
 
-  private stepSelected(delta: 1 | -1): void {
+  private stepSelected(delta: 1 | -1, stepOverride?: number): void {
     const name = this.rows[this.selected];
     const profile = getProfile(name);
     if (!profile) return; // custom/unknown param: no step profile
     const cur = this.params[name];
     if (cur !== undefined && typeof cur !== "number") return; // non-numeric value
     const maxOverride = name === "max_tokens" ? this.modelMaxTokens : undefined;
-    this.params[name] = stepValue(cur, delta, profile, maxOverride);
+    const step = stepOverride ?? (profile.integer ? 1 : 0.1);
+    this.params[name] = stepValue(cur, delta, profile, maxOverride, step);
+  }
+
+  /** Whole-number step for alt+arrow: 1 for decimals, 10s/100s/1000s for integers. */
+  private altStep(name: string): number {
+    const profile = getProfile(name);
+    if (!profile || !profile.integer) return 1;
+    const cur = this.params[name];
+    const v = typeof cur === "number" ? Math.abs(cur) : 0;
+    if (v < 1) return 5;
+    const d = Math.floor(Math.log10(v));
+    // 5, 25, 50, 250, 500, 2500, 5000, ... (alternating x5, x2 per decade)
+    return 5 * Math.pow(5, Math.ceil(d / 2)) * Math.pow(2, Math.floor(d / 2));
   }
 
   /** Del: clear the value and, for non-default params, remove the row. */
@@ -588,8 +610,8 @@ export class ParamEditor {
         { key: "←/→", label: "toggle" },
         { key: "enter", label: "edit path" },
         { key: "tab", label: "params" },
-        { key: "esc", label: "save & close" },
-        { key: "q", label: "quit" },
+        { key: "q", label: "save & close" },
+        { key: "esc", label: "close" },
       ];
     }
     switch (this.mode) {
@@ -637,13 +659,16 @@ export class ParamEditor {
       default:
         return [
           { key: "↑↓", label: "select" },
-          { key: "←/→", label: "adjust" },
+          { key: "←/→", label: "adjust 0.1" },
+          { key: "shift+←/→", label: "adjust 0.05" },
+          { key: "alt+←/→", label: "adjust whole" },
           { key: "enter", label: "edit" },
           { key: "p", label: "presets" },
+          { key: "tab", label: "settings" },
           { key: "x", label: "clear" },
           { key: "del", label: "remove" },
-          { key: "q", label: "quit" },
-          { key: "esc", label: "save & close" },
+          { key: "q", label: "save & close" },
+          { key: "esc", label: "close" },
         ];
     }
   }
@@ -767,8 +792,14 @@ export class ParamEditor {
     this.rows.forEach((name, i) => {
       const sel = i === this.selected;
       const editing = this.mode === "edit" && this.editTarget === name;
-      const value = editing ? this.renderInlineEdit() : formatValue(this.params[name]);
-      lines.push(this.row(labelW, displayName(name), value, sel));
+      const value = this.params[name];
+      const profile = getProfile(name);
+      if (!editing && profile && profile.slider !== false && (typeof value === "number" || value === undefined)) {
+        lines.push(this.rowWithBar(labelW, displayName(name), this.bar(profile, value), formatValue(value), sel));
+        return;
+      }
+      const text = editing ? this.renderInlineEdit() : formatValue(value);
+      lines.push(this.row(labelW, displayName(name), text, sel));
     });
     lines.push(this.row(labelW, ADD_ROW, "", this.selected === this.rows.length));
     return lines;
@@ -777,6 +808,22 @@ export class ParamEditor {
   private row(labelW: number, label: string, value: string, sel: boolean): string {
     const left = (sel ? "› " : "  ") + label;
     const text = left.padEnd(labelW + 2) + value;
+    return sel ? this.theme.fg("accent", text) : text;
+  }
+
+  /** Horizontal volume-style bar for a ranged param; unset shows 0%. */
+  private bar(profile: ParamProfile, value: ParamValue | undefined): string {
+    const width = 20;
+    const max = profile.name === "max_tokens" && this.modelMaxTokens ? this.modelMaxTokens : profile.max;
+    const v = typeof value === "number" ? value : profile.min;
+    const frac = Math.min(1, Math.max(0, (v - profile.min) / (max - profile.min)));
+    const filled = Math.round(frac * width);
+    return this.theme.fg("accent", "█".repeat(filled)) + this.theme.fg("dim", "░".repeat(width - filled));
+  }
+
+  private rowWithBar(labelW: number, label: string, bar: string, value: string, sel: boolean): string {
+    const left = (sel ? "› " : "  ") + label;
+    const text = left.padEnd(labelW + 2) + bar + " " + value;
     return sel ? this.theme.fg("accent", text) : text;
   }
 }

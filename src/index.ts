@@ -131,10 +131,12 @@ export default function (pi: ExtensionAPI) {
     const settings = loadSettings();
     if (!settings.debug) return;
     const payload = event.payload as Record<string, unknown>;
-    const { temperature, top_p, top_k, min_p, presence_penalty } = payload;
+    const sampling = Object.fromEntries(
+      Object.entries(payload).filter(([, v]) => typeof v === "number" || typeof v === "boolean"),
+    );
     appendFileSync(
       settings.debugLogPath ?? "/tmp/pi-sampling.log",
-      JSON.stringify({ temperature, top_p, top_k, min_p, presence_penalty }) + "\n",
+      JSON.stringify(sampling) + "\n",
     );
   });
 
@@ -212,12 +214,12 @@ export default function (pi: ExtensionAPI) {
     );
   }
 
-  pi.registerShortcut("ctrl+m", {
+  pi.registerShortcut("ctrl+shift+m", {
     description: "Edit sampling parameters for the active model",
     handler: (ctx) => openEditor(ctx, "mp", false),
   });
 
-  pi.registerShortcut("ctrl+n", {
+  pi.registerShortcut("ctrl+shift+n", {
     description: "Select and apply a model sampling parameter preset",
     handler: (ctx) => openEditor(ctx, "mpp", true),
   });

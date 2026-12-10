@@ -127,11 +127,11 @@ test("saveSettingsTo clears the settings key when empty", () => {
 
 test("stepValue: stepping, clamping, integers, maxOverride", () => {
   const temp = getProfile("temperature")!;
-  assert.equal(stepValue(undefined, 1, temp), 0.1, "unset starts at 0 + step");
-  assert.equal(stepValue(0.1, 1, temp), 0.2);
-  assert.equal(stepValue(1.9, 1, temp), 2, "clamped at max");
+  assert.equal(stepValue(undefined, 1, temp), 0.05, "unset starts at 0 + step");
+  assert.equal(stepValue(0.1, 1, temp), 0.15);
+  assert.equal(stepValue(1.98, 1, temp), 2, "clamped at max");
   assert.equal(stepValue(0, -1, temp), 0, "clamped at min");
-  assert.equal(stepValue(0.3, -1, temp), 0.2, "no float drift");
+  assert.equal(stepValue(0.3, -1, temp), 0.25, "no float drift");
 
   const topK = getProfile("top_k")!;
   assert.equal(stepValue(undefined, 1, topK), 1, "integer param");
