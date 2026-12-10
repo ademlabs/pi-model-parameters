@@ -29,6 +29,8 @@ pi install .
 
 `/mp` opens a modal with the active model's parameters.
 
+![Parameter editor](docs/editor.png)
+
 | Key | Action |
 | --- | ------ |
 | `↑` / `↓` | Select a parameter |
@@ -57,9 +59,13 @@ Presets are named parameter sets scoped to a single model. The same name can hol
 
 `/mpp` opens the picker directly — select a preset and press `Enter` to apply it.
 
+![Presets picker](docs/presets.png)
+
 ## Settings
 
 `Tab` from the params list opens the settings tab.
+
+![Settings tab](docs/settings.png)
 
 - **Apply preset immediately** — applying a preset saves and closes the modal right away.
 - **Debug logging** — append every request's sampling params to the debug log.
