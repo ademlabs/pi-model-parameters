@@ -26,7 +26,7 @@ import {
   type ParamProfile,
   type ParamValue,
 } from "./profiles.ts";
-import type { Settings } from "./store.ts";
+import type { Settings, StatusDisplay } from "./store.ts";
 
 const ADD_ROW = "+ Add param";
 const CUSTOM_ROW = "[custom]";
@@ -44,6 +44,8 @@ export interface ParamEditorOptions {
   presets: Record<string, ModelParams>;
   /** Caps max_tokens stepping when known. */
   modelMaxTokens?: number;
+  /** Provider-defined default sampling params for the active model. */
+  modelDefaults?: Record<string, unknown>;
   /** Working copy — mutated in place by the settings toggle. */
   settings: Settings;
   /** Read-only presets picker: opens on the presets screen, only select & apply. */
@@ -54,7 +56,7 @@ export interface ParamEditorOptions {
   onClose: (saved: boolean) => void;
 }
 
-type Mode = "list" | "edit" | "add" | "presets" | "preset-name" | "custom-name" | "custom-value" | "confirm" | "settings-path";
+type Mode = "list" | "edit" | "add" | "presets" | "preset-name" | "custom-name" | "custom-value" | "confirm" | "settings-path" | "status-display";
 type Tab = "params" | "settings";
 
 interface InlineEdit {
@@ -81,6 +83,7 @@ export class ParamEditor {
   private readonly params: ModelParams;
   private readonly presets: Record<string, ModelParams>;
   private readonly modelMaxTokens?: number;
+  private readonly modelDefaults?: Record<string, unknown>;
   private readonly settings: Settings;
   private readonly presetsOnly: boolean;
   private readonly onSave: (params: ModelParams, presets: Record<string, ModelParams>) => void;
@@ -101,6 +104,7 @@ export class ParamEditor {
   private tab: Tab = "params";
   /** Selected row in the settings tab. */
   private settingsSel = 0;
+  private statusDisplaySel = 0;
   /** Active inline-edit buffer (edit / preset-name / custom-name / custom-value). */
   private edit: InlineEdit | null = null;
 
@@ -141,6 +145,7 @@ export class ParamEditor {
     this.params = opts.params;
     this.presets = opts.presets;
     this.modelMaxTokens = opts.modelMaxTokens;
+    this.modelDefaults = opts.modelDefaults;
     this.settings = opts.settings;
     this.presetsOnly = opts.presetsOnly ?? false;
     this.onSave = opts.onSave;
@@ -187,6 +192,22 @@ export class ParamEditor {
       this.mode === "settings-path"
     ) {
       this.handleInlineEdit(data);
+      this.invalidate();
+      return;
+    }
+
+    if (this.mode === "status-display") {
+      const modes = this.statusDisplayModes();
+      if (matchesKey(data, Key.up)) {
+        this.statusDisplaySel = (this.statusDisplaySel + modes.length - 1) % modes.length;
+      } else if (matchesKey(data, Key.down)) {
+        this.statusDisplaySel = (this.statusDisplaySel + 1) % modes.length;
+      } else if (matchesKey(data, Key.enter)) {
+        this.settings.statusDisplay = modes[this.statusDisplaySel];
+        this.mode = "list";
+      } else if (matchesKey(data, Key.escape)) {
+        this.mode = "list";
+      }
       this.invalidate();
       return;
     }
@@ -321,6 +342,9 @@ export class ParamEditor {
           const cur = this.settings.debugLogPath ?? "";
           this.edit = { buffer: cur, cursor: cur.length };
           this.mode = "settings-path";
+        } else if (row?.key === "statusDisplay") {
+          this.statusDisplaySel = this.statusDisplayModes().indexOf(this.settings.statusDisplay ?? "names");
+          this.mode = "status-display";
         } else if (row) {
           this.settings[row.key] = !(this.settings[row.key] === true);
         }
@@ -330,7 +354,14 @@ export class ParamEditor {
         data === " "
       ) {
         const row = rows[this.settingsSel];
-        if (row && row.key !== "debugLogPath") this.settings[row.key] = !(this.settings[row.key] === true);
+        if (row?.key === "statusDisplay") {
+          const modes = this.statusDisplayModes();
+          const cur = this.settings.statusDisplay ?? "names";
+          const next = modes[(modes.indexOf(cur) + 1) % modes.length];
+          this.settings.statusDisplay = next;
+        } else if (row && row.key !== "debugLogPath") {
+          this.settings[row.key] = !(this.settings[row.key] === true);
+        }
       }
       this.invalidate();
       return;
@@ -568,6 +599,9 @@ export class ParamEditor {
       { id: "params", label: "Params" },
       { id: "settings", label: "Settings" },
     ];
+    if (this.mode === "presets") {
+      return this.theme.fg("accent", this.theme.bold("[Presets]"));
+    }
     return tabs
       .map((t) =>
         t.id === this.tab
@@ -588,7 +622,7 @@ export class ParamEditor {
     if (this.tab === "settings") return "Settings";
     if (this.mode === "add") return "Add param";
     if (this.mode === "confirm") return "Confirm overwrite";
-    if (this.mode === "presets") return "Presets";
+    if (this.mode === "presets") return `Model: ${this.modelLabel}`;
     if (this.mode === "preset-name") return "Save preset";
     if (this.mode === "custom-name") return "Custom param";
     if (this.mode === "custom-value") return "Custom param";
@@ -686,7 +720,7 @@ export class ParamEditor {
     return this.theme.fg("accent", text);
   }
 
-  private settingsRows(): Array<{ key: "applyPresetImmediately" | "debug" | "debugLogPath"; label: string; hint: string }> {
+  private settingsRows(): Array<{ key: "applyPresetImmediately" | "debug" | "debugLogPath" | "statusDisplay"; label: string; hint: string }> {
     return [
       {
         key: "applyPresetImmediately",
@@ -703,11 +737,31 @@ export class ParamEditor {
         label: "Debug log path",
         hint: "File the debug log is appended to (default /tmp/pi-sampling.log)",
       },
+      {
+        key: "statusDisplay",
+        label: "Status display",
+        hint: "How params appear in the status bar",
+      },
     ];
+  }
+
+  private statusDisplayModes(): StatusDisplay[] {
+    return ["names", "icons", "short", "icons+short"];
   }
 
   private buildContent(width: number): string[] {
     const labelW = Math.min(42, Math.max(10, Math.floor(width * 0.45)));
+
+    if (this.tab === "settings" && this.mode === "status-display") {
+      const modes = this.statusDisplayModes();
+      const lines: string[] = [this.theme.fg("muted", "status display")];
+      modes.forEach((m, i) => {
+        const sel = i === this.statusDisplaySel;
+        const label = m === "icons+short" ? "icons + short" : m;
+        lines.push(sel ? this.theme.fg("accent", `› ${label}`) : `  ${label}`);
+      });
+      return lines;
+    }
 
     if (this.tab === "settings") {
       if (this.mode === "settings-path") {
@@ -720,6 +774,8 @@ export class ParamEditor {
       this.settingsRows().forEach((row, i) => {
         if (row.key === "debugLogPath") {
           lines.push(this.row(labelW, row.label, this.settings.debugLogPath ?? "/tmp/pi-sampling.log", i === this.settingsSel));
+        } else if (row.key === "statusDisplay") {
+          lines.push(this.row(labelW, row.label, this.settings.statusDisplay ?? "names", i === this.settingsSel));
         } else {
           const on = this.settings[row.key] === true;
           lines.push(this.row(labelW, row.label, on ? "on" : "off", i === this.settingsSel));
@@ -795,20 +851,32 @@ export class ParamEditor {
       const value = this.params[name];
       const profile = getProfile(name);
       if (!editing && profile && profile.slider !== false && (typeof value === "number" || value === undefined)) {
-        lines.push(this.rowWithBar(labelW, displayName(name), this.bar(profile, value), formatValue(value), sel));
+        lines.push(this.rowWithBar(labelW, displayName(name), this.bar(profile, value), formatValue(value), sel, this.defaultMarker(name, value), width));
         return;
       }
       const text = editing ? this.renderInlineEdit() : formatValue(value);
-      lines.push(this.row(labelW, displayName(name), text, sel));
+      lines.push(this.row(labelW, displayName(name), text, sel, this.defaultMarker(name, value), width));
     });
     lines.push(this.row(labelW, ADD_ROW, "", this.selected === this.rows.length));
     return lines;
   }
 
-  private row(labelW: number, label: string, value: string, sel: boolean): string {
+  private row(labelW: number, label: string, value: string, sel: boolean, marker?: string, contentWidth?: number): string {
     const left = (sel ? "› " : "  ") + label;
     const text = left.padEnd(labelW + 2) + value;
-    return sel ? this.theme.fg("accent", text) : text;
+    if (!marker) return sel ? this.theme.fg("accent", text) : text;
+    const width = contentWidth ?? text.length + marker.length;
+    const pad = Math.max(1, width - text.length - marker.length);
+    const withMarker = text + " ".repeat(pad) + marker;
+    return sel ? this.theme.fg("accent", withMarker) : withMarker;
+  }
+
+  /** Dimmed "~ <default>" marker for the model's provider default, if any. */
+  private defaultMarker(name: string, value: ParamValue | undefined): string | undefined {
+    const d = this.modelDefaults?.[name];
+    if (typeof d !== "number") return undefined;
+    if (typeof value === "number" && value === d) return undefined;
+    return this.theme.fg("dim", `~ ${formatValue(d)}`);
   }
 
   /** Horizontal volume-style bar for a ranged param; unset shows 0%. */
@@ -821,10 +889,14 @@ export class ParamEditor {
     return this.theme.fg("accent", "█".repeat(filled)) + this.theme.fg("dim", "░".repeat(width - filled));
   }
 
-  private rowWithBar(labelW: number, label: string, bar: string, value: string, sel: boolean): string {
+  private rowWithBar(labelW: number, label: string, bar: string, value: string, sel: boolean, marker?: string, contentWidth?: number): string {
     const left = (sel ? "› " : "  ") + label;
     const text = left.padEnd(labelW + 2) + bar + " " + value;
-    return sel ? this.theme.fg("accent", text) : text;
+    if (!marker) return sel ? this.theme.fg("accent", text) : text;
+    const width = contentWidth ?? text.length + marker.length;
+    const pad = Math.max(1, width - text.length - marker.length);
+    const withMarker = text + " ".repeat(pad) + marker;
+    return sel ? this.theme.fg("accent", withMarker) : withMarker;
   }
 }
 

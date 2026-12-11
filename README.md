@@ -70,6 +70,7 @@ Presets are named parameter sets scoped to a single model. The same name can hol
 - **Apply preset immediately** — applying a preset saves and closes the modal right away.
 - **Debug logging** — append every request's sampling params to the debug log.
 - **Debug log path** — file the log is appended to (default `/tmp/pi-sampling.log`). `Enter` to edit; empty resets to the default.
+- **Status display** — how params appear in the status bar: `names`, `icons`, `short`, or `icons+short`. `Enter` opens a picker; `←`/`→`/space cycles.
 
 `q` saves and closes (only if something changed). `Esc` closes without saving.
 
@@ -135,11 +136,28 @@ The line contains every numeric/boolean field present in the request payload.
 
 ## Status line
 
-When the active model has saved params, the footer status line shows them:
+When the active model has saved params, the footer status line shows them. The display mode is configurable in the settings tab (`Status display`):
 
-```text
-temperature=0.7 top_p=0.9
-```
+| Mode | Example |
+| ---- | ------- |
+| `names` | `temperature=0.7 top_p=0.9` |
+| `icons` | `❄ 0.7 ◉ 0.9` |
+| `short` | `t=0.7 tp=0.9` |
+| `icons+short` | `❄ t=0.7 ◉ tp=0.9` |
+
+The icon/short-hand (or param name) is highlighted in the theme's accent color; the value is left normal. Unknown params always fall back to `name=value`.
+
+| Param | Icon | Short |
+| ----- | ---- | ----- |
+| temperature | ❄ | `t` |
+| top_p | ◉ | `tp` |
+| top_k | ▤ | `tk` |
+| min_p | ▽ | `mp` |
+| max_tokens | ⬢ | `mt` |
+| repetition_penalty | ↻ | `rp` |
+| presence_penalty | ✦ | `pp` |
+| frequency_penalty | ∿ | `fp` |
+| seed | ❖ | `sd` |
 
 ## How it works
 

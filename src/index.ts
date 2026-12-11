@@ -6,7 +6,7 @@
  * affected provider injects saved params into every request for that model.
  */
 import { appendFileSync } from "node:fs";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type {
   Api,
   AssistantMessageEventStream,
@@ -117,10 +117,45 @@ function syncInterceptors(
   }
 }
 
-function statusText(key: string): string | undefined {
+const PARAM_ICONS: Record<string, string> = {
+  temperature: "❄",
+  top_p: "◉",
+  top_k: "▤",
+  min_p: "▽",
+  max_tokens: "⬢",
+  repetition_penalty: "↻",
+  presence_penalty: "✦",
+  frequency_penalty: "∿",
+  seed: "❖",
+};
+
+const PARAM_SHORT: Record<string, string> = {
+  temperature: "t",
+  top_p: "tp",
+  top_k: "tk",
+  min_p: "mp",
+  max_tokens: "mt",
+  repetition_penalty: "rp",
+  presence_penalty: "pp",
+  frequency_penalty: "fp",
+  seed: "sd",
+};
+
+function statusText(key: string, theme: { fg: (color: ThemeColor, text: string) => string }): string | undefined {
   const params = store.get(key);
   if (!params || Object.keys(params).length === 0) return undefined;
-  return `⚙ ${Object.entries(params).map(([k, v]) => `${k}=${v}`).join(" ")}`;
+  const mode = loadSettings().statusDisplay ?? "names";
+  const text = Object.entries(params)
+    .map(([k, v]) => {
+      const icon = PARAM_ICONS[k];
+      const short = PARAM_SHORT[k];
+      if (mode === "icons" && icon) return `${theme.fg("accent", icon)} ${v}`;
+      if (mode === "short" && short) return `${theme.fg("accent", short)}=${v}`;
+      if (mode === "icons+short" && icon && short) return `${theme.fg("accent", `${icon} ${short}`)}=${v}`;
+      return `${theme.fg("accent", k)}=${v}`;
+    })
+    .join(" ");
+  return `⚙ ${text}`;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -143,11 +178,11 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     loadStore(ctx.cwd);
     syncInterceptors(pi, ctx.modelRegistry.getAll());
-    if (ctx.model) ctx.ui.setStatus(STATUS_KEY, statusText(modelKey(ctx.model.provider, ctx.model.id)));
+    if (ctx.model) ctx.ui.setStatus(STATUS_KEY, statusText(modelKey(ctx.model.provider, ctx.model.id), ctx.ui.theme));
   });
 
   pi.on("model_select", (event, ctx) => {
-    ctx.ui.setStatus(STATUS_KEY, statusText(modelKey(event.model.provider, event.model.id)));
+    ctx.ui.setStatus(STATUS_KEY, statusText(modelKey(event.model.provider, event.model.id), ctx.ui.theme));
   });
 
   async function openEditor(
@@ -187,6 +222,7 @@ export default function (pi: ExtensionAPI) {
           params: draft,
           presets,
           modelMaxTokens: model.maxTokens,
+          modelDefaults: model.samplingParams,
           settings,
           presetsOnly,
           onSave: () => {},
@@ -205,7 +241,7 @@ export default function (pi: ExtensionAPI) {
     if (Object.keys(draft).length > 0) store.set(key, draft);
     else store.delete(key);
     syncInterceptors(pi, ctx.modelRegistry.getAll(), (msg) => ctx.ui.notify(msg, "warning"));
-    ctx.ui.setStatus(STATUS_KEY, statusText(key));
+    ctx.ui.setStatus(STATUS_KEY, statusText(key, ctx.ui.theme));
     ctx.ui.notify(
       ok
         ? `Params saved for ${model.id}`

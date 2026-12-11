@@ -16,10 +16,13 @@ export interface ModelConfig {
 export type Config = Record<string, ModelConfig>;
 
 /** Global-only settings, stored under the reserved "settings" key. */
+export type StatusDisplay = "names" | "icons" | "short" | "icons+short";
+
 export interface Settings {
   applyPresetImmediately?: boolean;
   debug?: boolean;
   debugLogPath?: string;
+  statusDisplay?: StatusDisplay;
 }
 
 export const SETTINGS_KEY = "settings";
@@ -31,6 +34,7 @@ export function parseSettings(raw: unknown): Settings {
   if (typeof r.applyPresetImmediately === "boolean") out.applyPresetImmediately = r.applyPresetImmediately;
   if (typeof r.debug === "boolean") out.debug = r.debug;
   if (typeof r.debugLogPath === "string" && r.debugLogPath.trim()) out.debugLogPath = r.debugLogPath.trim();
+  if (r.statusDisplay === "names" || r.statusDisplay === "icons" || r.statusDisplay === "short" || r.statusDisplay === "icons+short") out.statusDisplay = r.statusDisplay;
   return out;
 }
 
