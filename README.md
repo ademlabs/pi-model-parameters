@@ -6,6 +6,12 @@ Tuning a model's sampling behavior shouldn't mean digging through a config file 
 
 ## Installation
 
+From npm:
+
+```bash
+pi install npm:pi-model-params
+```
+
 From git:
 
 ```bash

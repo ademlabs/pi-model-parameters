@@ -1,6 +1,6 @@
 {
   "name": "pi-model-params",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Per-model sampling parameter editor for Pi: /mp opens a TUI to adjust params, save presets, and apply them to requests",
   "type": "module",
   "keywords": [
