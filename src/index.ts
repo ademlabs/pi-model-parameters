@@ -1,5 +1,5 @@
 /**
- * pi-model-params — per-model sampling parameters with a /mp TUI.
+ * pi-model-parameters — per-model sampling parameters with a /mp TUI.
  *
  * Persistence: ~/.pi/agent/model-params.json (+ optional .pi/model-params.json
  * project override). Application: a streamSimple wrapper registered on each

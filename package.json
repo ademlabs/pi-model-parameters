@@ -1,12 +1,28 @@
 {
-  "name": "pi-model-params",
+  "name": "pi-model-parameters",
   "version": "0.1.1",
   "description": "Per-model sampling parameter editor for Pi: /mp opens a TUI to adjust params, save presets, and apply them to requests",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ademlabs/pi-model-parameters.git"
+  },
   "keywords": [
-    "pi-package"
+    "pi-package",
+    "pi",
+    "pi-coding-agent",
+    "pi-extension",
+    "tui",
+    "parameters",
+    "sampling"
   ],
   "license": "MIT",
+  "files": [
+    "docs/",
+    "src/",
+    "README.MD",
+    "LICENSE"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test test/"
@@ -14,7 +30,8 @@
   "pi": {
     "extensions": [
       "./src/index.ts"
-    ]
+    ],
+    "image": "https://raw.githubusercontent.com/ademlabs/pi-model-parameters/main/docs/preview.png"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.6.1",

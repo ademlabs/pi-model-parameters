@@ -1,21 +1,21 @@
-# pi-model-params
+# pi-model-parameters
 
 Per-model sampling parameters for the Pi coding agent, edited in a keyboard-driven TUI.
 
-Tuning a model's sampling behavior shouldn't mean digging through a config file or restarting your session. With pi-model-params, you open the editor, nudge values with the arrow keys, save a preset when you find something that works, and apply it — all from the keyboard, all scoped to the active model. It's the difference between "let me tweak this" and "let me figure out where the config lives".
+Tuning a model's sampling behavior shouldn't mean digging through a config file or restarting your session. With pi-model-parameters, you open the editor, nudge values with the arrow keys, save a preset when you find something that works, and apply it — all from the keyboard, all scoped to the active model. It's the difference between "let me tweak this" and "let me figure out where the config lives".
 
 ## Installation
 
 From npm:
 
 ```bash
-pi install npm:pi-model-params
+pi install npm:pi-model-parameters
 ```
 
 From git:
 
 ```bash
-pi install https://github.com/ademlabs/pi-model-params
+pi install https://github.com/ademlabs/pi-model-parameters
 ```
 
 Or from a local checkout:
